@@ -13,21 +13,26 @@ class ImageMain {
             
             if options.input != InputType.base64 {
                 ImageCompressor.getAbsoluteImagePath(value, options: options) { absoluteImagePath in
-                    if options.autoCompress {
-                        let result = ImageCompressor.autoCompressHandler(imagePath: absoluteImagePath, base64: nil, options: options)
-                        resolve(result)
-                    } else {
-                        let result = ImageCompressor.manualCompressHandler(imagePath: absoluteImagePath, base64: nil, options: options)
-                        resolve(result)
+                    // This closure runs later, outside the do/catch below, so it needs its own.
+                    do {
+                        if options.autoCompress {
+                            let result = try ImageCompressor.autoCompressHandler(imagePath: absoluteImagePath, base64: nil, options: options)
+                            resolve(result)
+                        } else {
+                            let result = try ImageCompressor.manualCompressHandler(imagePath: absoluteImagePath, base64: nil, options: options)
+                            resolve(result)
+                        }
+                    } catch {
+                        reject(error.localizedDescription, error.localizedDescription, nil)
                     }
                     MediaCache.removeCompletedImagePath(absoluteImagePath)
                 }
             } else {
                 if options.autoCompress {
-                    let result = ImageCompressor.autoCompressHandler(imagePath: nil, base64: value, options: options)
+                    let result = try ImageCompressor.autoCompressHandler(imagePath: nil, base64: value, options: options)
                     resolve(result)
                 } else {
-                    let result = ImageCompressor.manualCompressHandler(imagePath: nil, base64: value, options: options)
+                    let result = try ImageCompressor.manualCompressHandler(imagePath: nil, base64: value, options: options)
                     resolve(result)
                 }
             }

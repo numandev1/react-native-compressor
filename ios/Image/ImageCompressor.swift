@@ -11,6 +11,24 @@ private enum CompressorResizeMode {
     case contain
 }
 
+// Thrown instead of raising NSException: Swift's do/catch in ImageMain cannot catch
+// an Objective-C exception, so a raise() terminated the app instead of rejecting.
+enum ImageCompressorError: LocalizedError {
+    case unsupportedImage
+    case encodingFailed
+    case metadataFailed
+    case fileWriteFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedImage: return "Unsupported value type: the image is missing or could not be decoded."
+        case .encodingFailed: return "Problem while encoding your image"
+        case .metadataFailed: return "Problem while copying the image metadata"
+        case .fileWriteFailed: return "Error writing file"
+        }
+    }
+}
+
 
 class ImageCompressor {
     static func isCompressedSizeLessThanActualFile(sourceFileUrl: String?, sourceData: Data?, compressedFileUrl: String)-> Bool {
@@ -38,12 +56,16 @@ class ImageCompressor {
         return data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     }
     
-    static func copyExifInfo(actualImagePath: String, image: UIImage, data: Data) -> Data {
-        let source = CGImageSourceCreateWithURL(ImageCompressor.fileURL(actualImagePath) as CFURL, nil)!
+    static func copyExifInfo(actualImagePath: String, image: UIImage, data: Data) throws -> Data {
+        guard let source = CGImageSourceCreateWithURL(ImageCompressor.fileURL(actualImagePath) as CFURL, nil) else {
+            throw ImageCompressorError.metadataFailed
+        }
         let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        
-        let dataProvider = CGDataProvider(data: data as CFData)
-        let dataImageSource = CGImageSourceCreateWithDataProvider(dataProvider!, nil)!
+
+        guard let dataProvider = CGDataProvider(data: data as CFData),
+              let dataImageSource = CGImageSourceCreateWithDataProvider(dataProvider, nil) else {
+            throw ImageCompressorError.metadataFailed
+        }
         var dataMetadata = CGImageSourceCopyPropertiesAtIndex(dataImageSource, 0, nil) as? [CFString: Any]
         
         // Copy all keys from source metadata to destination metadata if they don't exist
@@ -73,32 +95,42 @@ class ImageCompressor {
         let outputFormat = isPNG(data) ? kUTTypePNG : kUTTypeJPEG
 
         let destinationData = NSMutableData()
-        let destination = CGImageDestinationCreateWithData(destinationData, outputFormat, 1, nil)!
-        CGImageDestinationAddImage(destination, image.cgImage!, dataMetadata as CFDictionary?)
+        guard let destination = CGImageDestinationCreateWithData(destinationData, outputFormat, 1, nil),
+              let cgImage = image.cgImage else {
+            throw ImageCompressorError.metadataFailed
+        }
+        CGImageDestinationAddImage(destination, cgImage, dataMetadata as CFDictionary?)
         CGImageDestinationFinalize(destination)
         return destinationData as Data
     }
-    
-    static func writeImage(_ image: UIImage, output: Int, quality: Float, outputExtension: String, isBase64: Bool, disablePngTransparency: Bool, isEnableAutoCompress: Bool, actualImagePath: String?)-> String {
+
+    static func writeImage(_ image: UIImage, output: Int, quality: Float, outputExtension: String, isBase64: Bool, disablePngTransparency: Bool, isEnableAutoCompress: Bool, actualImagePath: String?) throws -> String {
         var data: Data
-        var exception: NSException?
         let normalizedQuality = CGFloat(min(max(quality, 0), 1))
-        
+
         switch OutputType(rawValue: output)! {
         case .jpg:
-            data = image.jpegData(compressionQuality: normalizedQuality)!
+            guard let jpegData = image.jpegData(compressionQuality: normalizedQuality) else {
+                throw ImageCompressorError.encodingFailed
+            }
+            data = jpegData
         case .png:
             if disablePngTransparency {
-                data = image.jpegData(compressionQuality: normalizedQuality)!
-                let compressedImage = UIImage(data: data)
-                data = compressedImage!.pngData()!
+                guard let jpegData = image.jpegData(compressionQuality: normalizedQuality),
+                      let pngData = UIImage(data: jpegData)?.pngData() else {
+                    throw ImageCompressorError.encodingFailed
+                }
+                data = pngData
             } else {
-                data = image.pngData()!
+                guard let pngData = image.pngData() else {
+                    throw ImageCompressorError.encodingFailed
+                }
+                data = pngData
             }
         }
-        
+
         if let _actualImagePath = actualImagePath {
-            data = copyExifInfo(actualImagePath: _actualImagePath, image: UIImage(data: data) ?? image, data: data)
+            data = try copyExifInfo(actualImagePath: _actualImagePath, image: UIImage(data: data) ?? image, data: data)
         }
         
         if isBase64 {
@@ -125,16 +157,14 @@ class ImageCompressor {
                 return returnablePath
                 
             } catch {
-                exception = NSException(name: NSExceptionName(rawValue: "file_error"), reason: "Error writing file", userInfo: nil)
-                exception?.raise()
+                throw ImageCompressorError.fileWriteFailed
             }
         }
-        return ""
     }
 
-    
-    static func manualCompress(_ image: UIImage, output: Int, quality: Float, outputExtension: String, isBase64: Bool, disablePngTransparency: Bool, actualImagePath: String?) -> String {
-        return writeImage(image, output: output, quality: quality, outputExtension: outputExtension, isBase64: isBase64, disablePngTransparency: disablePngTransparency, isEnableAutoCompress: false, actualImagePath: actualImagePath)
+
+    static func manualCompress(_ image: UIImage, output: Int, quality: Float, outputExtension: String, isBase64: Bool, disablePngTransparency: Bool, actualImagePath: String?) throws -> String {
+        return try writeImage(image, output: output, quality: quality, outputExtension: outputExtension, isBase64: isBase64, disablePngTransparency: disablePngTransparency, isEnableAutoCompress: false, actualImagePath: actualImagePath)
     }
 
     
@@ -221,35 +251,23 @@ class ImageCompressor {
         return UIImage(cgImage: thumbnail)
     }
 
-    static func manualCompressHandler(imagePath: String?, base64: String?, options: ImageCompressorOptions) -> String {
-        var exception: NSException?
-
-        if let image = ImageCompressor.decodeDownsampledImage(imagePath: imagePath, base64: base64, input: options.input, maxWidth: options.maxWidth, maxHeight: options.maxHeight) {
-            let outputExtension = ImageCompressorOptions.getOutputInString(options.output)
-            let isBase64 = options.returnableOutputType == .rbase64
-            return ImageCompressor.manualCompress(image, output: options.output.rawValue, quality: options.quality, outputExtension: outputExtension, isBase64: isBase64, disablePngTransparency: options.disablePngTransparency, actualImagePath: imagePath)
-        } else {
-            exception = NSException(name: NSExceptionName(rawValue: "unsupported_value"), reason: "Unsupported value type.", userInfo: nil)
-            exception?.raise()
+    static func manualCompressHandler(imagePath: String?, base64: String?, options: ImageCompressorOptions) throws -> String {
+        guard let image = ImageCompressor.decodeDownsampledImage(imagePath: imagePath, base64: base64, input: options.input, maxWidth: options.maxWidth, maxHeight: options.maxHeight) else {
+            throw ImageCompressorError.unsupportedImage
         }
-
-        return ""
+        let outputExtension = ImageCompressorOptions.getOutputInString(options.output)
+        let isBase64 = options.returnableOutputType == .rbase64
+        return try ImageCompressor.manualCompress(image, output: options.output.rawValue, quality: options.quality, outputExtension: outputExtension, isBase64: isBase64, disablePngTransparency: options.disablePngTransparency, actualImagePath: imagePath)
     }
 
 
-    static func autoCompressHandler(imagePath: String?, base64: String?, options: ImageCompressorOptions) -> String {
-        var exception: NSException?
-
-        if let image = ImageCompressor.decodeDownsampledImage(imagePath: imagePath, base64: base64, input: options.input, maxWidth: options.maxWidth, maxHeight: options.maxHeight) {
-            let outputExtension = ImageCompressorOptions.getOutputInString(options.output)
-            let isBase64 = options.returnableOutputType == .rbase64
-            return ImageCompressor.writeImage(image, output: options.output.rawValue, quality: options.quality, outputExtension: outputExtension, isBase64: isBase64, disablePngTransparency: options.disablePngTransparency, isEnableAutoCompress: true, actualImagePath: imagePath)
-        } else {
-            exception = NSException(name: NSExceptionName(rawValue: "unsupported_value"), reason: "Unsupported value type.", userInfo: nil)
-            exception?.raise()
+    static func autoCompressHandler(imagePath: String?, base64: String?, options: ImageCompressorOptions) throws -> String {
+        guard let image = ImageCompressor.decodeDownsampledImage(imagePath: imagePath, base64: base64, input: options.input, maxWidth: options.maxWidth, maxHeight: options.maxHeight) else {
+            throw ImageCompressorError.unsupportedImage
         }
-
-        return ""
+        let outputExtension = ImageCompressorOptions.getOutputInString(options.output)
+        let isBase64 = options.returnableOutputType == .rbase64
+        return try ImageCompressor.writeImage(image, output: options.output.rawValue, quality: options.quality, outputExtension: outputExtension, isBase64: isBase64, disablePngTransparency: options.disablePngTransparency, isEnableAutoCompress: true, actualImagePath: imagePath)
     }
     
     static func getAbsoluteImagePath(_ imagePath: String, options: ImageCompressorOptions, completionHandler: @escaping (String) -> Void) {

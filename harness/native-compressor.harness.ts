@@ -196,11 +196,13 @@ describe('react-native-compressor native harness', () => {
       const output = await Image.compress(exif6ImageUri, { compressionMethod });
 
       const metadata = await getImageMetaData(output);
-      // Stored 64×48 with Orientation 6: the output pixels must be portrait, and the
-      // copied Orientation tag must not tell viewers to rotate it a second time.
-      expect(metadata.ImageWidth).toBe(48);
-      expect(metadata.ImageHeight).toBe(64);
-      expect([undefined, 0, 1]).toContain(metadata.Orientation);
+      // Stored 64×48 with Orientation 6, so it must display as 48×64 portrait: either the
+      // pixels were rotated and the tag reset, or (Android auto, when compressing doesn't
+      // shrink the file) the untouched source comes back. Rotated pixels that keep a 90°
+      // tag would display landscape, i.e. rotated twice.
+      const transposed = [5, 6, 7, 8].includes(metadata.Orientation);
+      expect(transposed ? metadata.ImageHeight : metadata.ImageWidth).toBe(48);
+      expect(transposed ? metadata.ImageWidth : metadata.ImageHeight).toBe(64);
     }
   });
 

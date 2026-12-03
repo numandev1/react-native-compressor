@@ -69,6 +69,17 @@ object ImageCompressor {
                     copied++
                 }
             }
+            // The output pixels are already rotated upright and resized, so the
+            // source's orientation and dimension tags would make viewers rotate twice.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(outPath, bounds)
+            compressedExif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            for (tag in arrayOf(ExifInterface.TAG_IMAGE_WIDTH, ExifInterface.TAG_PIXEL_X_DIMENSION)) {
+                compressedExif.setAttribute(tag, bounds.outWidth.toString())
+            }
+            for (tag in arrayOf(ExifInterface.TAG_IMAGE_LENGTH, ExifInterface.TAG_PIXEL_Y_DIMENSION)) {
+                compressedExif.setAttribute(tag, bounds.outHeight.toString())
+            }
             compressedExif.saveAttributes()
             Log.i(TAG, "copyExifInfo copied $copied tags from $sourcePath -> $outPath")
         } catch (e: Exception) {

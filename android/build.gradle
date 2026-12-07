@@ -47,6 +47,9 @@ android {
 
   sourceSets {
     main {
+      // AGP 9's built-in Kotlin only compiles kotlin.srcDirs, not the extra java.srcDirs
+      // that NitroCompressor+autolinking.gradle adds for the Nitrogen-generated Kotlin files.
+      kotlin.srcDirs += ["${project.projectDir}/../nitrogen/generated/android/kotlin"]
       manifest.srcFile "src/main/AndroidManifestNew.xml"
     }
   }

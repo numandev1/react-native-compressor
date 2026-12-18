@@ -26,6 +26,7 @@ type ReactNativeFsModule = {
     CachesDirectoryPath: string;
   };
   exists(path: string): Promise<boolean>;
+  readFile(path: string): Promise<string>;
   writeFile(path: string, b64: string, options: Record<string, unknown>): Promise<void>;
 };
 
@@ -80,6 +81,47 @@ const expectFileOutput = async (uri: string) => {
 
   const path = uri.replace('file://', '');
   await expect(ReactNativeFs.exists(path)).resolves.toBe(true);
+};
+
+const readBytes = async (uri: string) => {
+  const binary = atob(await ReactNativeFs.readFile(uri.replace('file://', '')));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+};
+
+// File offsets of the chunks of the MP4 track whose handler is `handler` ('vide' or 'soun'),
+// read from that track's stco/co64 box.
+const chunkOffsets = (mp4: Uint8Array, handler: string) => {
+  const view = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
+  const uint64 = (at: number) => view.getUint32(at) * 2 ** 32 + view.getUint32(at + 4);
+  const fourCC = (at: number) => String.fromCharCode(...mp4.subarray(at, at + 4));
+  const children = (start: number, end: number) => {
+    const boxes: { type: string; start: number; end: number }[] = [];
+    for (let at = start; at + 8 <= end; ) {
+      const size = view.getUint32(at);
+      const largeSize = size === 1;
+      const boxEnd = at + (largeSize ? uint64(at + 8) : size === 0 ? end - at : size);
+      boxes.push({ type: fourCC(at + 4), start: at + (largeSize ? 16 : 8), end: boxEnd });
+      at = boxEnd;
+    }
+    return boxes;
+  };
+  const child = (box: { start: number; end: number } | undefined, type: string) =>
+    box && children(box.start, box.end).find((b) => b.type === type);
+
+  const moov = child({ start: 0, end: mp4.length }, 'moov');
+  for (const trak of moov ? children(moov.start, moov.end).filter((b) => b.type === 'trak') : []) {
+    const mdia = child(trak, 'mdia');
+    const hdlr = child(mdia, 'hdlr');
+    if (!hdlr || fourCC(hdlr.start + 8) !== handler) continue;
+    const stbl = child(child(mdia, 'minf'), 'stbl');
+    const co64 = child(stbl, 'co64');
+    const table = co64 ?? child(stbl, 'stco');
+    if (!table) return [];
+    return Array.from({ length: view.getUint32(table.start + 4) }, (_, i) =>
+      co64 ? uint64(table.start + 8 + i * 8) : view.getUint32(table.start + 8 + i * 4),
+    );
+  }
+  return [];
 };
 
 describe('react-native-compressor native harness', () => {
@@ -163,6 +205,22 @@ describe('react-native-compressor native harness', () => {
     await expectFileOutput(thumbnail.path.startsWith('file://') ? thumbnail.path : `file://${thumbnail.path}`);
 
     await expect(clearCache('thumbnails/')).resolves.toBe('done');
+  });
+
+  it('compresses a real video fixture with its audio interleaved with the video', async () => {
+    const output = await Video.compress(videoUri, { compressionMethod: 'manual', minimumFileSizeForCompress: 0 });
+
+    await expectFileOutput(output);
+    expect(output).not.toBe(videoUri);
+
+    const mp4 = await readBytes(output);
+    const videoChunks = chunkOffsets(mp4, 'vide');
+    const audioChunks = chunkOffsets(mp4, 'soun');
+    expect(videoChunks.length).toBeGreaterThan(0);
+    expect(audioChunks.length).toBeGreaterThan(0);
+    // Audio written after all of the video makes a streaming player download the whole
+    // video before it can play any sound.
+    expect(Math.min(...audioChunks)).toBeLessThan(Math.max(...videoChunks));
   });
 
   it('compresses a real audio fixture through the exported Audio API', async () => {

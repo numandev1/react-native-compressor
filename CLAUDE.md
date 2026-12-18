@@ -122,6 +122,10 @@ When you change native Swift/Kotlin code and can't run it on a device/simulator,
   encoders (e.g. `c2.exynos.h264.encoder`) accept them in `configure()`, then fail
   `start()` with `NO_MEMORY` ("real-time(32767 fps) is not supported"), and the
   `prepareEncoder` fallback only covers `configure()` failures.
+- Audio is copied (not re-encoded) inside the video feed loop, so the output is
+  interleaved in timestamp order. Don't move it back to a pass after the video:
+  with all of the audio at the end of the file, a streaming player has to download
+  the whole video before it plays any sound (#251).
 - The encoder is intentionally `c2.android.avc.encoder` (when QTI codecs exist) or
   `MediaCodec.createEncoderByType("video/avc")`; QTI AVC encoders can produce MP4s
   that do not play on Mac/iPhone, so avoid switching this without testing.

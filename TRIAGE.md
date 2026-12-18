@@ -51,6 +51,7 @@ Legend:
 | #308 | duplicate | Broad “sometimes compresses, sometimes not” report fits the Android video-quality/output cluster but lacks a repro sample. |
 | #302 | needs info | Slow compression is a product concern, but the report is only a timing complaint with no reproducible defect. |
 | #263 | real, fixed here | iOS background upload now accumulates response data and returns the response body string like Android. |
+| #251 | real, fixed here | Android outputs were not interleaved: `Compressor.kt` transcoded the whole video, then `processAudio()` appended every audio sample after it. Moving `moov` to the front (#369) did not change that, so a player streaming the file still had to download all of the video before it reached any audio. This branch copies the audio samples inside the video feed loop, so the output is written in timestamp order. |
 
 ## Main clusters
 
@@ -102,3 +103,4 @@ These should be closed upstream unless a current repro still exists on the lates
 - Android: rewrite `NitroPromiseAdapter` in Java so the Nitro module compiles across all React Native versions regardless of `Promise.reject`'s `code` nullability (#404)
 - Android: drop `KEY_PRIORITY`/`KEY_OPERATING_RATE` from the encoder format so Exynos H.264 encoders don't fail `start()` with `NO_MEMORY` (#423)
 - Android: name the codec error (`CodecException.diagnosticInfo`) when video compression fails (#428)
+- Android: interleave audio with video in compressed outputs instead of appending all of the audio after the video (#251)

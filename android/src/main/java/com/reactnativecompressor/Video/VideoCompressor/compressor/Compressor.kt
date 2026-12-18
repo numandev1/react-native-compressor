@@ -237,6 +237,26 @@ object Compressor {
         val mediaMuxer = MP4Builder().createMovie(movie)
         muxer = mediaMuxer
 
+        // Copy audio inside the video feed loop below rather than appending it
+        // after the video. MediaExtractor returns the samples of all selected
+        // tracks in timestamp order, so audio and video end up interleaved in
+        // the output. With all the audio at the end of the file, a streaming
+        // player has to download the whole video before it reaches any audio.
+        val audioIndex = findTrack(extractor, isVideo = false)
+        val audioFormat =
+          if (disableAudio || audioIndex < 0) null else extractor.getTrackFormat(audioIndex)
+        val audioTrackIndex = if (audioFormat != null && isSupportedAudioFormat(audioFormat)) {
+          extractor.selectTrack(audioIndex)
+          extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+          mediaMuxer.addTrack(audioFormat, true)
+        } else {
+          -1
+        }
+        val audioInfo = MediaCodec.BufferInfo()
+        var audioBuffer: ByteBuffer = ByteBuffer.allocateDirect(
+          if (audioTrackIndex >= 0) maxInputSize(audioFormat!!) else 0
+        )
+
         val outputFormat: MediaFormat =
           MediaFormat.createVideoFormat(MIME_TYPE, newWidth, newHeight)
 
@@ -364,8 +384,23 @@ object Compressor {
                                         MediaCodec.BUFFER_FLAG_END_OF_STREAM
                                     )
                                     inputDone = true
+                                } else if (audioTrackIndex >= 0 && index == audioIndex) {
+                                    // Audio is copied as-is, without decoding.
+                                    if (Build.VERSION.SDK_INT >= 28) {
+                                        val sampleSize = extractor.sampleSize
+                                        if (sampleSize > audioBuffer.capacity()) {
+                                            audioBuffer = ByteBuffer.allocateDirect((sampleSize + 1024).toInt())
+                                        }
+                                    }
+                                    audioBuffer.clear()
+                                    val size = extractor.readSampleData(audioBuffer, 0)
+                                    if (size >= 0) {
+                                        audioInfo.set(0, size, extractor.sampleTime, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                                        mediaMuxer.writeSampleData(audioTrackIndex, audioBuffer, audioInfo, true)
+                                    }
+                                    extractor.advance()
                                 } else {
-                                    // Different track type at head of extractor (audio etc.).
+                                    // Only the video and audio tracks are selected.
                                     break@feedLoop
                                 }
                             }
@@ -533,14 +568,6 @@ object Compressor {
           extractor
         )
 
-        // Process audio if necessary
-        processAudio(
-          mediaMuxer = mediaMuxer,
-          bufferInfo = bufferInfo,
-          disableAudio = disableAudio,
-          extractor
-        )
-
         extractor.release()
         try {
           mediaMuxer.finishMovie()
@@ -554,9 +581,9 @@ object Compressor {
 
       } catch (exception: Throwable) {
         printException(exception)
-        // Covers throws after the inner pipeline closed (e.g. processAudio,
-        // extractor.release) where the MP4Builder is still open. close() is
-        // idempotent, so calling it after a successful finishMovie() is a no-op.
+        // Covers throws after the inner pipeline closed (e.g. extractor.release)
+        // where the MP4Builder is still open. close() is idempotent, so calling
+        // it after a successful finishMovie() is a no-op.
         muxer?.close()
         return Result(id, success = false, failureMessage = failureMessage(exception))
       }
@@ -610,67 +637,14 @@ object Compressor {
     )
   }
 
-  // Function to process audio
-    private fun processAudio(
-        mediaMuxer: MP4Builder,
-        bufferInfo: MediaCodec.BufferInfo,
-        disableAudio: Boolean,
-        extractor: MediaExtractor
-    ) {
-        val audioIndex = findTrack(extractor, isVideo = false)
-        if (audioIndex >= 0 && !disableAudio) {
-            extractor.selectTrack(audioIndex)
-            val audioFormat = extractor.getTrackFormat(audioIndex)
-            if (!isSupportedAudioFormat(audioFormat)) {
-                extractor.unselectTrack(audioIndex)
-                return
-            }
-            val muxerTrackIndex = mediaMuxer.addTrack(audioFormat, true)
-            var maxBufferSize = if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-            } else {
-                64 * 1024
-            }
-
-            if (maxBufferSize <= 0) {
-                maxBufferSize = 64 * 1024
-            }
-
-            var buffer: ByteBuffer = ByteBuffer.allocateDirect(maxBufferSize)
-            if (Build.VERSION.SDK_INT >= 28) {
-                val size = extractor.sampleSize
-                if (size > maxBufferSize) {
-                    maxBufferSize = (size + 1024).toInt()
-                    buffer = ByteBuffer.allocateDirect(maxBufferSize)
-                }
-            }
-            var inputDone = false
-            extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-
-            while (!inputDone) {
-                val index = extractor.sampleTrackIndex
-                if (index == audioIndex) {
-                    bufferInfo.size = extractor.readSampleData(buffer, 0)
-
-                    if (bufferInfo.size >= 0) {
-                        bufferInfo.apply {
-                            presentationTimeUs = extractor.sampleTime
-                            offset = 0
-                            flags = MediaCodec.BUFFER_FLAG_KEY_FRAME
-                        }
-                        mediaMuxer.writeSampleData(muxerTrackIndex, buffer, bufferInfo, true)
-                        extractor.advance()
-
-                    } else {
-                        bufferInfo.size = 0
-                        inputDone = true
-                    }
-                } else if (index == -1) {
-                    inputDone = true
-                }
-            }
-            extractor.unselectTrack(audioIndex)
+  // Buffer size for copying the samples of a track without decoding them
+    private fun maxInputSize(format: MediaFormat): Int {
+        val size = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        } else {
+            0
         }
+        return if (size > 0) size else 64 * 1024
     }
 
     private fun isSupportedAudioFormat(audioFormat: MediaFormat): Boolean {
